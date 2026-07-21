@@ -12,8 +12,23 @@ contract CounterfactualWallet {
     /// @notice Factory that deployed this wallet.
     address public immutable factory;
 
+    /// @notice Monotonic call counter.
+    uint256 public nonce;
+
+    /// @notice Emitted after a successful single call.
+    event Executed(address indexed target, uint256 value, bytes data, uint256 nonce);
+
     /// @notice Emitted when the wallet receives plain value.
     event Received(address indexed sender, uint256 amount);
+
+    /// @notice Caller is not the owner.
+    error NotOwner(address caller);
+
+    /// @notice Call target is the zero address.
+    error ZeroTarget();
+
+    /// @notice An external call reverted.
+    error CallFailed(address target, bytes reason);
 
     /// @notice Constructor received a zero owner.
     error ZeroOwner();
@@ -23,6 +38,29 @@ contract CounterfactualWallet {
         if (walletOwner == address(0)) revert ZeroOwner();
         owner = walletOwner;
         factory = msg.sender;
+    }
+
+    modifier onlyOwner() {
+        if (msg.sender != owner) revert NotOwner(msg.sender);
+        _;
+    }
+
+    /// @notice Forward a single call from the wallet.
+    /// @param target Destination address.
+    /// @param value Wei forwarded with the call.
+    /// @param data Calldata sent to the target.
+    /// @return result Raw return data.
+    function execute(address target, uint256 value, bytes calldata data)
+        external
+        onlyOwner
+        returns (bytes memory result)
+    {
+        if (target == address(0)) revert ZeroTarget();
+        nonce += 1;
+        (bool ok, bytes memory ret) = target.call{value: value}(data);
+        if (!ok) revert CallFailed(target, ret);
+        emit Executed(target, value, data, nonce);
+        return ret;
     }
 
     /// @notice Accept plain transfers.
@@ -45,8 +83,17 @@ contract WalletFactory {
     /// @notice Hash of the wallet init code for this factory owner.
     bytes32 public immutable initCodeHash;
 
+    /// @notice Tracks which salts have already been deployed.
+    mapping(bytes32 => bool) public isDeployed;
+
+    /// @notice Emitted when a wallet is created.
+    event WalletDeployed(address indexed wallet, bytes32 indexed salt);
+
     /// @notice Constructor received a zero owner.
     error ZeroOwner();
+
+    /// @notice The predicted address already holds code.
+    error AlreadyDeployed(address wallet);
 
     /// @param walletOwner Owner for wallets created by this factory.
     constructor(address walletOwner) {
@@ -70,5 +117,16 @@ contract WalletFactory {
             abi.encodePacked(bytes1(0xff), address(this), salt, initCodeHash)
         );
         return address(uint160(uint256(digest)));
+    }
+
+    /// @notice Deploy the wallet for a salt, or revert if it already exists.
+    /// @param salt CREATE2 salt chosen by the caller.
+    /// @return wallet Address of the deployed wallet.
+    function deploy(bytes32 salt) external returns (address wallet) {
+        address predicted = addressOf(salt);
+        if (predicted.code.length != 0) revert AlreadyDeployed(predicted);
+        wallet = address(new CounterfactualWallet{salt: salt}(owner));
+        isDeployed[salt] = true;
+        emit WalletDeployed(wallet, salt);
     }
 }
