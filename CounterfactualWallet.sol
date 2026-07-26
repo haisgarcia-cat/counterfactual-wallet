@@ -18,6 +18,9 @@ contract CounterfactualWallet {
     /// @notice Emitted after a successful single call.
     event Executed(address indexed target, uint256 value, bytes data, uint256 nonce);
 
+    /// @notice Emitted after a successful batch call.
+    event BatchExecuted(uint256 calls, uint256 nonce);
+
     /// @notice Emitted when the wallet receives plain value.
     event Received(address indexed sender, uint256 amount);
 
@@ -29,6 +32,9 @@ contract CounterfactualWallet {
 
     /// @notice An external call reverted.
     error CallFailed(address target, bytes reason);
+
+    /// @notice Batch input was empty or mismatched.
+    error EmptyBatch();
 
     /// @notice Constructor received a zero owner.
     error ZeroOwner();
@@ -61,6 +67,28 @@ contract CounterfactualWallet {
         if (!ok) revert CallFailed(target, ret);
         emit Executed(target, value, data, nonce);
         return ret;
+    }
+
+    /// @notice Forward several calls in one transaction.
+    /// @param targets Destination addresses.
+    /// @param values Wei forwarded per call.
+    /// @param payloads Calldata per call.
+    function executeBatch(
+        address[] calldata targets,
+        uint256[] calldata values,
+        bytes[] calldata payloads
+    ) external onlyOwner {
+        uint256 length = targets.length;
+        if (length == 0) revert EmptyBatch();
+        if (values.length != length || payloads.length != length) revert EmptyBatch();
+        nonce += 1;
+        for (uint256 i = 0; i < length; i += 1) {
+            address target = targets[i];
+            if (target == address(0)) revert ZeroTarget();
+            (bool ok, bytes memory ret) = target.call{value: values[i]}(payloads[i]);
+            if (!ok) revert CallFailed(target, ret);
+        }
+        emit BatchExecuted(length, nonce);
     }
 
     /// @notice Accept plain transfers.
